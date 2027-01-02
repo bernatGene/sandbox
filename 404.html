@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="data:," />
+    <title>&#8203;</title>
+    <style>
+      body { margin: 0; height: 100vh; display: grid; place-items: center; }
+      input { font: 16px system-ui, sans-serif; padding: 8px 10px; border: 1px solid #bbb; border-radius: 4px; }
+      input:disabled { opacity: 0.4; }
+      .wrong { border-color: #c33; }
+    </style>
+  </head>
+  <body>
+    <form><input type="password" aria-label="Password" autocomplete="current-password" autofocus /></form>
+    <script type="module">
+      const form = document.querySelector('form');
+      const input = document.querySelector('input');
+      const data = fetch('/sandbox/data.bin').then(response => response.ok ? response.arrayBuffer() : Promise.reject(new Error(response.status)));
+
+      const decrypt = async password => {
+        const packed = await data;
+        const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+        const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: packed.slice(0, 16), iterations: 600_000 }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: packed.slice(16, 28) }, key, packed.slice(28));
+        return new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      };
+
+      const start = async bundle => {
+        const headerEnd = 4 + new DataView(bundle).getUint32(0);
+        const types = { js: 'text/javascript', css: 'text/css', png: 'image/png', json: 'application/json' };
+        let offset = headerEnd;
+        let html;
+        window.files = {};
+        for (const [name, size] of JSON.parse(new TextDecoder().decode(bundle.slice(4, headerEnd)))) {
+          const bytes = bundle.slice(offset, offset += size);
+          if (name === 'index.html') html = new TextDecoder().decode(bytes);
+          else window.files[name] = URL.createObjectURL(new Blob([bytes], { type: types[name.split('.').pop()] }));
+        }
+        document.documentElement.innerHTML = html.replace(/\/(assets\/[^"]+)/g, (_, name) => window.files[name]);
+        await import(document.querySelector('script[type=module]').src);
+      };
+
+      const unlock = async (password, typed) => {
+        input.disabled = true;
+        input.className = '';
+        const bundle = await decrypt(password).catch(() => null);
+        if (bundle) {
+          localStorage.setItem('password', password);
+          await start(bundle);
+          return true;
+        }
+        input.disabled = false;
+        input.value = '';
+        input.className = typed ? 'wrong' : '';
+        input.focus();
+      };
+
+      form.onsubmit = event => {
+        event.preventDefault();
+        unlock(input.value.trim(), true);
+      };
+      window.onhashchange = () => location.reload();
+      for (const known of [localStorage.getItem('password'), decodeURIComponent(location.hash.slice(1))]) {
+        if (known && await unlock(known, false)) break;
+      }
+    </script>
+  </body>
+</html>
